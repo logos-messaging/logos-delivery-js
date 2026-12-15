@@ -332,10 +332,8 @@ export class Store implements IStore {
         start = subEnd;
       }
 
-      if (subTimeRanges.length === 0) {
-        log.info("Using single time range");
-        subTimeRanges.push([start, end]);
-      }
+      // The remaining (most recent) part of the range must be queried too.
+      subTimeRanges.push([start, end]);
     }
 
     if (subTimeRanges.length === 0) {
