@@ -131,49 +131,7 @@ describe("Store", () => {
 
     it("should handle multiple query options for time ranges", async () => {
       const timeStart = new Date("2023-01-01T00:00:00Z");
-      const timeEnd = new Date("2023-01-03T00:00:01Z"); // 48 hours + 1ms later
-
-      const mockMessages1 = [Promise.resolve(mockMessage)];
-      const mockMessages2 = [Promise.resolve(mockMessage)];
-
-      const mockResponseGenerator1 = (async function* () {
-        yield mockMessages1;
-      })();
-
-      const mockResponseGenerator2 = (async function* () {
-        yield mockMessages2;
-      })();
-
-      mockPeerManager.getPeers.resolves([mockPeerId]);
-      mockStoreCore.queryPerPage
-        .onFirstCall()
-        .returns(mockResponseGenerator1)
-        .onSecondCall()
-        .returns(mockResponseGenerator2);
-
-      const generator = store.queryGenerator([mockDecoder], {
-        timeStart,
-        timeEnd
-      });
-
-      const results = [];
-      for await (const messages of generator) {
-        results.push(messages);
-      }
-
-      expect(mockStoreCore.queryPerPage.callCount).to.equal(2);
-      expect(results).to.have.length(2);
-    });
-
-    it("should chunk queries when time window exceeds maxTimeLimit", async () => {
-      // Create a time range that's 3x the maxTimeLimit (72 hours)
-      const timeStart = new Date("2023-01-01T00:00:00Z");
-      const timeEnd = new Date("2023-01-04T00:00:01Z"); // 72 hours + 1ms later
-
-      const maxTimeLimit = 24 * 60 * 60 * 1000; // 24 hours in ms
-
-      // Should create 3 chunks: [0-24h], [24h-48h], [48h-72h+1ms]
-      const expectedChunks = 3;
+      const timeEnd = new Date("2023-01-03T00:00:01Z"); // 48 hours + 1s later
 
       const mockMessages1 = [Promise.resolve(mockMessage)];
       const mockMessages2 = [Promise.resolve(mockMessage)];
@@ -210,6 +168,63 @@ describe("Store", () => {
         results.push(messages);
       }
 
+      // [0-24h], [24h-48h], [48h-48h+1s]
+      expect(mockStoreCore.queryPerPage.callCount).to.equal(3);
+      expect(results).to.have.length(3);
+    });
+
+    it("should chunk queries when time window exceeds maxTimeLimit", async () => {
+      // Create a time range that's 3x the maxTimeLimit (72 hours)
+      const timeStart = new Date("2023-01-01T00:00:00Z");
+      const timeEnd = new Date("2023-01-04T00:00:01Z"); // 72 hours + 1s later
+
+      const maxTimeLimit = 24 * 60 * 60 * 1000; // 24 hours in ms
+
+      // Should create 4 chunks: [0-24h], [24h-48h], [48h-72h], [72h-72h+1s]
+      const expectedChunks = 4;
+
+      const mockMessages1 = [Promise.resolve(mockMessage)];
+      const mockMessages2 = [Promise.resolve(mockMessage)];
+      const mockMessages3 = [Promise.resolve(mockMessage)];
+      const mockMessages4 = [Promise.resolve(mockMessage)];
+
+      const mockResponseGenerator1 = (async function* () {
+        yield mockMessages1;
+      })();
+
+      const mockResponseGenerator2 = (async function* () {
+        yield mockMessages2;
+      })();
+
+      const mockResponseGenerator3 = (async function* () {
+        yield mockMessages3;
+      })();
+
+      const mockResponseGenerator4 = (async function* () {
+        yield mockMessages4;
+      })();
+
+      mockPeerManager.getPeers.resolves([mockPeerId]);
+      mockStoreCore.queryPerPage
+        .onFirstCall()
+        .returns(mockResponseGenerator1)
+        .onSecondCall()
+        .returns(mockResponseGenerator2)
+        .onThirdCall()
+        .returns(mockResponseGenerator3)
+        .onCall(3)
+        .returns(mockResponseGenerator4);
+
+      const generator = store.queryGenerator([mockDecoder], {
+        timeStart,
+        timeEnd
+      });
+
+      const results = [];
+      for await (const messages of generator) {
+        results.push(messages);
+      }
+
       expect(mockStoreCore.queryPerPage.callCount).to.equal(expectedChunks);
       expect(results).to.have.length(expectedChunks);
 
@@ -232,16 +247,58 @@ describe("Store", () => {
         timeStart.getTime() + 2 * maxTimeLimit
       );
 
-      // Third chunk: timeStart + 2*maxTimeLimit to timeEnd
+      // Third chunk: timeStart + 2*maxTimeLimit to timeStart + 3*maxTimeLimit
       const thirdCallArgs = calls[2].args[0] as any;
       expect(thirdCallArgs.timeStart.getTime()).to.equal(
         timeStart.getTime() + 2 * maxTimeLimit
       );
-
-      // The third chunk should end at timeStart + 3*maxTimeLimit, not timeEnd
       expect(thirdCallArgs.timeEnd.getTime()).to.equal(
         timeStart.getTime() + 3 * maxTimeLimit
       );
+
+      // Fourth chunk: the remainder, timeStart + 3*maxTimeLimit to timeEnd
+      const fourthCallArgs = calls[3].args[0] as any;
+      expect(fourthCallArgs.timeStart.getTime()).to.equal(
+        timeStart.getTime() + 3 * maxTimeLimit
+      );
+      expect(fourthCallArgs.timeEnd).to.deep.equal(timeEnd);
+    });
+
+    it("should query the most recent chunk when the time window is an exact multiple of maxTimeLimit", async () => {
+      const timeStart = new Date("2023-01-01T00:00:00Z");
+      const timeEnd = new Date("2023-01-03T00:00:00Z"); // exactly 48 hours later
+      const maxTimeLimit = 24 * 60 * 60 * 1000;
+
+      mockPeerManager.getPeers.resolves([mockPeerId]);
+      mockStoreCore.queryPerPage.callsFake(async function* () {
+        yield [Promise.resolve(mockMessage)];
+      });
+
+      const generator = store.queryGenerator([mockDecoder], {
+        timeStart,
+        timeEnd
+      });
+
+      const results = [];
+      for await (const messages of generator) {
+        results.push(messages);
+      }
+
+      expect(mockStoreCore.queryPerPage.callCount).to.equal(2);
+      expect(results).to.have.length(2);
+
+      const calls = mockStoreCore.queryPerPage.getCalls();
+      const firstCallArgs = calls[0].args[0] as any;
+      expect(firstCallArgs.timeStart).to.deep.equal(timeStart);
+      expect(firstCallArgs.timeEnd.getTime()).to.equal(
+        timeStart.getTime() + maxTimeLimit
+      );
+
+      const secondCallArgs = calls[1].args[0] as any;
+      expect(secondCallArgs.timeStart.getTime()).to.equal(
+        timeStart.getTime() + maxTimeLimit
+      );
+      expect(secondCallArgs.timeEnd).to.deep.equal(timeEnd);
     });
 
     it("should handle hash queries without validation", async () => {
